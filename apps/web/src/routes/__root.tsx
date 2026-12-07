@@ -44,6 +44,7 @@ import { StandalonePage, StandalonePageHeader } from "../components/ui/standalon
 import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
 import { isElectron } from "../env";
+import { isSplitViewOpen } from "../splitViewStore";
 import { useClientSettings } from "../hooks/useSettings";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -394,7 +395,8 @@ function EventRouter({
         );
       useUiStateStore.getState().setProjectExpanded(bootstrapProjectKey, true);
 
-      if (readPathname() !== "/") {
+      // T3 Code Custom: an open split returns "/" to its active pane instead.
+      if (readPathname() !== "/" || isSplitViewOpen()) {
         return;
       }
       if (skipInitialBootstrapNavigationRef.current) {

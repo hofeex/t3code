@@ -51,6 +51,7 @@ import {
   CircleDotDashedIcon,
   ClockIcon,
   FolderGit2Icon,
+  Columns2Icon,
   GitBranchIcon,
   MessageCircleQuestionIcon,
   PinIcon,
@@ -70,6 +71,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -79,6 +81,7 @@ import { msg, T, useGT, useMessages, Var, plural, part, n } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 
+import { SIDEBAR_THREAD_DRAG_TYPE } from "../../customSidebarFolders";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
@@ -318,6 +321,7 @@ function SidebarThreadTooltip({
   branchMismatch,
   terminalStatus,
   terminalProcessCount,
+  showPinned = false,
 }: {
   thread: SidebarThreadSummary;
   project: ProjectFaviconProject | null;
@@ -336,6 +340,7 @@ function SidebarThreadTooltip({
   } | null;
   terminalStatus: TerminalStatusIndicator | null;
   terminalProcessCount: number;
+  showPinned?: boolean;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
@@ -371,6 +376,12 @@ function SidebarThreadTooltip({
               />
             ) : null}
             <div className="min-w-0 truncate text-foreground/75">{projectDisplayName}</div>
+          </div>
+        ) : null}
+        {showPinned && thread.pinnedAt != null ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <PinIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+            <div className="min-w-0 truncate text-foreground/75">Pinned</div>
           </div>
         ) : null}
         {environmentLabel ? (
@@ -665,7 +676,8 @@ type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's top and bottom line items under it.
-  variant: "card" | "slim" | "folder" | "folder-multiline";
+  // "custom-folder" is a one-line row in a folder of the folder sidebar (T3 Code Custom).
+  variant: "card" | "slim" | "folder" | "folder-multiline" | "custom-folder";
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
   variantAction: SidebarSweepAction;
@@ -674,6 +686,8 @@ type SidebarThreadRowProps = {
   pinningSupported: boolean;
   multiplePullRequestsSupported: boolean;
   isPinned: boolean;
+  // T3 Code Custom: the thread is open in a split pane.
+  inSplitPane?: boolean;
   sortable?: SortableThreadRowBag | undefined;
   dropVerb: SidebarDropVerb | null;
   dragOverPinned: boolean;
@@ -1022,6 +1036,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       branchMismatch={branchMismatch}
       terminalStatus={terminalStatus}
       terminalProcessCount={terminalProcessCount}
+      showPinned={variant === "custom-folder"}
     />
   );
 
@@ -1737,12 +1752,39 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
-    const inFolder = variant === "folder" || multiline;
+    const customFolder = variant === "custom-folder";
+    const inFolder = variant === "folder" || multiline || customFolder;
+    // Design A: one status mark on the left; the time slot shows only the time.
+    const customFolderMark = customFolder ? (
+      <span className="inline-flex size-3 shrink-0 items-center justify-center">
+        {hasUnsentDraft ? (
+          draftIndicator
+        ) : topStatus && !isWokeStatus ? (
+          topStatus.icon === "done" ? (
+            <span aria-hidden className="size-2 rounded-full bg-success-foreground" />
+          ) : (
+            <TopStatusIcon icon={topStatus.icon} className={cn("size-3", topStatus.className)} />
+          )
+        ) : null}
+      </span>
+    ) : null;
     return (
       <li
         data-thread-item={threadKey}
         {...sortableRootProps}
         {...(fileDropHandlers ?? {})}
+        {...(customFolder && !isRenaming
+          ? {
+              draggable: true,
+              onDragStart: (event: DragEvent) => {
+                event.dataTransfer.effectAllowed = "copyMove";
+                event.dataTransfer.setData(
+                  SIDEBAR_THREAD_DRAG_TYPE,
+                  JSON.stringify({ environmentId: thread.environmentId, threadId: thread.id }),
+                );
+              },
+            }
+          : {})}
         className={cn(
           "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(9)]",
           metaLine !== null && multiline && "[contain-intrinsic-size:auto_--spacing(13.5)]",
@@ -1769,7 +1811,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
                 // Lines titles up with the folder name, past its chevron and icon.
-                inFolder && "ps-9",
+                inFolder && (customFolder ? "ps-7" : "ps-9"),
               )}
               onClick={handleClick}
               onPointerEnter={intentPrefetch.onPointerEnter}
@@ -1800,10 +1842,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 ) : null}
               </span>
             )}
-            {draftIndicator}
+            {customFolder ? customFolderMark : draftIndicator}
             {title}
+            {props.inSplitPane ? (
+              <Columns2Icon
+                aria-label="Open in split view"
+                className="size-3 shrink-0 text-primary"
+              />
+            ) : null}
             {multiline ? titleLineItems : null}
-            {pinIndicator}
+            {customFolder ? null : pinIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
@@ -1869,7 +1917,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         </>
                       }
                     />
-                  ) : inFolder && topStatus ? (
+                  ) : customFolder && topStatus ? null : inFolder && topStatus ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     <span
                       className={cn(

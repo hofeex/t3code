@@ -119,6 +119,20 @@ it("resolves automatic message delivery from authoritative provider capabilities
   );
 });
 
+it("queues an automatic message while a running run has no running provider turn", () => {
+  const projection = dispatchProjection(baseCapabilities);
+  for (const providerTurns of [[], [{ runAttemptId: activeAttemptId, status: "completed" }]]) {
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatchIntent(
+        { ...projection, providerTurns } as unknown as OrchestrationV2ThreadProjection,
+        { type: "start_immediately" },
+        "auto",
+      ),
+      { type: "queue_after_active" },
+    );
+  }
+});
+
 it.each(["preparing"] as const)(
   "queues an automatic message while the handoff run is %s",
   (status) => {

@@ -3,7 +3,11 @@ import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
-import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type ScopedProjectRef,
+  type SidebarCustomFolders,
+} from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   dropThreadContext,
@@ -92,6 +96,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -150,7 +155,7 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
-import { useClientSettings } from "../hooks/useSettings";
+import { getClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
@@ -306,6 +311,34 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import {
+  isSidebarThreadDrag,
+  readSidebarThreadDrag,
+  SidebarCustomFolderHeader,
+} from "./sidebar/SidebarCustomFolderHeader";
+import { placeThreadInSplitPane, useSplitPaneThreadKeys } from "../splitViewStore";
+import {
+  applyMoveToFolderChoice,
+  createCustomFolder,
+  customFolderPosition,
+  deleteCustomFolder,
+  dropCustomFolder,
+  dropThreadInCustomFolder,
+  groupThreadsIntoCustomFolders,
+  isMoveToFolderChoice,
+  moveCustomFolder,
+  moveThreadsToCustomFolder,
+  moveToFolderMenuItems,
+  NEW_FOLDER_NAME,
+  newestThreadInFolder,
+  renameCustomFolder,
+  setCustomFolderColor,
+  SIDEBAR_FOLDER_COLORS,
+  sidebarCustomFolderRowId,
+  toggleCustomFolder,
+  type SidebarCustomFolderGroup,
+  type SidebarDropPlace,
+} from "../customSidebarFolders";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -450,6 +483,8 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
+  // Set in folder mode (T3 Code Custom): the user's own folders for pinned and active threads.
+  readonly customFolders: SidebarCustomFolders | null;
 }) {
   const {
     projectScopeKey,
@@ -463,11 +498,14 @@ function useSidebarThreads(input: {
     departingThreadKey,
     folderGroups,
     keepEmptyFolders: keepEmpty,
+    customFolders,
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
   // Folders already separate the work, so boring mode has no Working shelf.
   const workingShelfEnabled =
-    useClientSettings((s) => s.sidebarWorkingShelfEnabled) && folderGroups === null;
+    useClientSettings((s) => s.sidebarWorkingShelfEnabled) &&
+    folderGroups === null &&
+    customFolders === null;
   const inboxReturnsVersion = useSyncExternalStore(
     inboxReturns.subscribe,
     inboxReturns.getSnapshot,
@@ -514,7 +552,7 @@ function useSidebarThreads(input: {
     connectedEnvironmentIds,
     optimisticDrop,
     workingShelfEnabled,
-    sortActiveBySend: folderGroups !== null,
+    sortActiveBySend: folderGroups !== null || customFolders !== null,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
@@ -577,11 +615,25 @@ function useSidebarThreads(input: {
             canShowLess: showAll && hidden.length > 0,
           };
         });
+  const customFolderGroups =
+    customFolders === null
+      ? null
+      : groupThreadsIntoCustomFolders(customFolders, pinnedThreads, activeThreads).map(
+          (folder) => ({
+            folder,
+            // A closed folder still shows the open thread.
+            visibleThreads: folder.collapsed
+              ? routeThreadOnly(folder.threads, routeRowThreadKey)
+              : folder.threads,
+          }),
+        );
   const orderedThreads = [
-    ...pinnedThreads,
-    ...(projectFolders === null
-      ? activeThreads
-      : projectFolders.flatMap((folder) => folder.threads)),
+    ...(customFolderGroups === null ? pinnedThreads : EMPTY_THREADS),
+    ...(customFolderGroups !== null
+      ? customFolderGroups.flatMap((group) => group.visibleThreads)
+      : projectFolders === null
+        ? activeThreads
+        : projectFolders.flatMap((folder) => folder.threads)),
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
@@ -622,6 +674,7 @@ function useSidebarThreads(input: {
     workingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
     projectFolders,
+    customFolderGroups,
     toggleProjectFolder: (group: SidebarProjectSnapshot) => {
       const keys = sidebarFolderExpansionKeys(group);
       setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
@@ -1022,6 +1075,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
+  const folderSidebarEnabled = useClientSettings((settings) => settings.folderSidebarEnabled);
+  const sidebarCustomFolders = useClientSettings((settings) => settings.sidebarCustomFolders);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  // T3 Code Custom: where a chat dragged over a folder's chats would land.
+  const [folderThreadDrop, setFolderThreadDrop] = useState<{
+    readonly key: string;
+    readonly place: SidebarDropPlace;
+    readonly top: number;
+  } | null>(null);
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
@@ -1118,6 +1180,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeTarget,
     routeDraftThread,
     routeDraftRedirect,
+  );
+  const splitPaneThreadKeys = useSplitPaneThreadKeys(
+    routeTarget?.kind === "server" ? routeTarget.threadRef : null,
   );
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
 
@@ -1361,6 +1426,95 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       })();
     },
   );
+  const startThreadInCustomFolder = useStableCallback((folder: SidebarCustomFolderGroup) => {
+    if (isMobile) setOpenMobile(false);
+    const newest = newestThreadInFolder(folder);
+    const projectRef = newest
+      ? scopeProjectRef(newest.environmentId, newest.projectId)
+      : newThreadContext.defaultProjectRef;
+    if (!projectRef) return;
+    void (async () => {
+      const created = await handleNewThread(projectRef);
+      if (created && !folder.isGeneral) moveThreadsToCustomFolder([created.threadId], folder.id);
+    })();
+  });
+  const commitCustomFolderRename = useStableCallback((folderId: string, name: string) => {
+    renameCustomFolder(folderId, name);
+    setRenamingFolderId(null);
+  });
+  const cancelCustomFolderRename = useStableCallback(() => setRenamingFolderId(null));
+  const dropThreadOnCustomFolder = useStableCallback((folderId: string, threadId: string) => {
+    moveThreadsToCustomFolder([threadId], folderId);
+  });
+  const handleCustomFolderContextMenu = useStableCallback(
+    (folder: SidebarCustomFolderGroup, position: { x: number; y: number }) => {
+      const api = readLocalApi();
+      if (!api) return;
+      const { index, count } = customFolderPosition(
+        getClientSettings().sidebarCustomFolders,
+        folder.id,
+      );
+      void (async () => {
+        const clicked = await settlePromise(() =>
+          api.contextMenu.show(
+            [
+              { id: "new-thread", label: "New thread", icon: "message-square-plus" },
+              { id: "new-folder", label: "New folder", icon: "folder-plus" },
+              { id: "rename", label: "Rename", icon: "pencil" },
+              {
+                id: "color",
+                label: "Color",
+                children: SIDEBAR_FOLDER_COLORS.map((color) => ({
+                  id: `color:${color.id}`,
+                  label: color.label,
+                  checked: (folder.color ?? SIDEBAR_FOLDER_COLORS[0].id) === color.id,
+                })),
+              },
+              { id: "move-up", label: "Move up", disabled: index <= 0 },
+              { id: "move-down", label: "Move down", disabled: index < 0 || index >= count - 1 },
+              ...(folder.isGeneral
+                ? []
+                : [
+                    {
+                      id: "delete",
+                      label: "Delete folder",
+                      icon: "trash",
+                      destructive: true,
+                      separatorBefore: true,
+                    },
+                  ]),
+            ],
+            position,
+          ),
+        );
+        if (clicked._tag === "Failure") return;
+        if (clicked.value?.startsWith("color:")) {
+          setCustomFolderColor(folder.id, clicked.value.slice("color:".length));
+          return;
+        }
+        switch (clicked.value) {
+          case "new-thread":
+            startThreadInCustomFolder(folder);
+            return;
+          case "new-folder":
+            setRenamingFolderId(createCustomFolder(NEW_FOLDER_NAME));
+            return;
+          case "rename":
+            setRenamingFolderId(folder.id);
+            return;
+          case "move-up":
+            moveCustomFolder(folder.id, -1);
+            return;
+          case "move-down":
+            moveCustomFolder(folder.id, 1);
+            return;
+          case "delete":
+            deleteCustomFolder(folder.id);
+            return;
+        }
+      })();
+    },
+  );
 
   const {
     pinnedThreads,
@@ -1383,6 +1537,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfExpanded,
     toggleWorkingShelf,
     projectFolders,
+    customFolderGroups,
     toggleProjectFolder,
     toggleProjectFolderShowAll,
     renderedSettledThreads,
@@ -1407,15 +1562,73 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
-    folderGroups: boringSidebarEnabled
-      ? scopedProjectGroups.length === 0
-        ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
-        : scopedProjectGroups
-      : null,
+    // T3 Code Custom: the folder sidebar replaces the boring sidebar's project folders.
+    folderGroups:
+      boringSidebarEnabled && !folderSidebarEnabled
+        ? scopedProjectGroups.length === 0
+          ? // An archived project keeps a folder for its active threads, below the rest.
+            [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          : scopedProjectGroups
+        : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+    customFolders: folderSidebarEnabled ? sidebarCustomFolders : null,
   });
+
+  // T3 Code Custom: a chat dropped on a folder's chat lands before or after it, in that folder.
+  const folderThreadDropAt = (event: ReactDragEvent<HTMLUListElement>) => {
+    if (customFolderGroups === null || !isSidebarThreadDrag(event)) return null;
+    const row = (event.target as Element).closest<HTMLElement>("[data-thread-item]");
+    const key = row?.dataset.threadItem;
+    if (!row || key === undefined) return null;
+    for (const { folder } of customFolderGroups) {
+      const target = folder.threads.find(
+        (thread) => scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === key,
+      );
+      if (target === undefined) continue;
+      const rect = row.getBoundingClientRect();
+      const place: SidebarDropPlace =
+        event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+      const top =
+        (place === "before" ? rect.top : rect.bottom) -
+        event.currentTarget.getBoundingClientRect().top;
+      return { folder, target, key, place, top };
+    }
+    return null;
+  };
+  const handleFolderListDragOver = useStableCallback((event: ReactDragEvent<HTMLUListElement>) => {
+    const drop = folderThreadDropAt(event);
+    if (drop === null) {
+      if (folderThreadDrop !== null) setFolderThreadDrop(null);
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (folderThreadDrop?.key !== drop.key || folderThreadDrop.place !== drop.place) {
+      setFolderThreadDrop({ key: drop.key, place: drop.place, top: drop.top });
+    }
+  });
+  const handleFolderListDragLeave = useStableCallback((event: ReactDragEvent<HTMLUListElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setFolderThreadDrop(null);
+  });
+  const handleFolderListDrop = useStableCallback((event: ReactDragEvent<HTMLUListElement>) => {
+    setFolderThreadDrop(null);
+    // A folder header already took it.
+    if (event.defaultPrevented) return;
+    const drop = folderThreadDropAt(event);
+    const dragged = drop === null ? null : readSidebarThreadDrag(event);
+    if (drop === null || dragged === null) return;
+    event.preventDefault();
+    dropThreadInCustomFolder(
+      dragged.threadId,
+      drop.folder.id,
+      drop.folder.threads.map((thread) => thread.id),
+      drop.target.id,
+      drop.place,
+    );
+  });
+  const clearFolderThreadDrop = useStableCallback(() => setFolderThreadDrop(null));
 
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
@@ -1695,7 +1908,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       routeRowThreadKey !== null && orderedThreadKeysRef.current.includes(routeRowThreadKey)
         ? routeRowThreadKey
         : null;
-    if (isModClick) {
+    // T3 Code Custom: Mod-click opens the thread in the right split pane; Alt-click selects.
+    if (isModClick && !isMobile) {
+      event.preventDefault();
+      const urlThreadRef = routeTarget?.kind === "server" ? routeTarget.threadRef : null;
+      if (placeThreadInSplitPane(threadRef, { kind: "auto" }, urlThreadRef) === "navigate") {
+        navigateToThread(threadRef);
+      }
+      return;
+    }
+    if (isModClick || event.altKey) {
       event.preventDefault();
       toggleThreadSelection(threadKey, openThreadKey);
       return;
@@ -2117,7 +2339,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         event.activatorEvent instanceof PointerEvent ? event.activatorEvent.clientY : null,
     });
   };
-  const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
+  const hasProjectFolders =
+    (projectFolders !== null && projectFolders.length > 0) || customFolderGroups !== null;
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     !isSearchingThreads &&
@@ -2209,6 +2432,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         (folder) =>
           `${folder.group.projectKey}:${folder.canShowLess}:${folder.threads.map(threadShellKey).join(",")}`,
       )
+      .join("\n") ?? "",
+    customFolderGroups
+      ?.map((group) => `${group.folder.id}:${group.visibleThreads.length}`)
       .join("\n") ?? "",
     draftIds.join("\n"),
   ].join("\0");
@@ -2615,12 +2841,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               destructive: true,
               disabled: !canOperateThreads(selectedThreads),
             },
+            ...moveToFolderMenuItems(selectedThreads.map((thread) => thread.id)),
           ],
           position,
           source,
         ),
       );
       if (clicked._tag === "Failure" || clicked.value === null) return;
+      if (isMoveToFolderChoice(clicked.value)) {
+        const createdFolderId = applyMoveToFolderChoice(
+          clicked.value,
+          selectedThreads.map((thread) => thread.id),
+        );
+        if (createdFolderId !== null) setRenamingFolderId(createdFolderId);
+        clearSelection();
+        return;
+      }
       const actionTargets =
         clicked.value === "unpin"
           ? pinnedSelectedThreads
@@ -2889,55 +3125,63 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) ?? null;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
-            buildThreadActionMenuItems({
-              canOperate: readEnvironmentScope(
-                threadRef.environmentId,
-                AuthOrchestrationOperateScope,
-              ),
-              canTriage: threadTriagePermitted(threadRef.environmentId),
-              branch: thread.branch ?? null,
-              // An archived project is not a filter choice.
-              projectFilter:
-                threadProjectGroup && !threadProjectGroup.archived
-                  ? {
-                      label: threadProjectGroup.displayName,
-                      isActive: projectScopeKeys.includes(threadProjectGroup.projectKey),
-                    }
-                  : null,
-              isPinned,
-              isSettled,
-              autoSettleEnabled: thread.autoSettleDisabledAt == null,
-              isSnoozed,
-              canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-              isRegeneratingTitle,
-              isRunning: !threadRuntimeCanArchive(thread.runtime),
-              hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
-              canShareWithGuest: appAtomRegistry.get(
-                canShareWithGuestAtom(threadRef.environmentId),
-              ),
-              canMoveWorkspace:
-                thread.lineage.relationshipToParent !== "subagent" &&
-                threadCanStartHandoff(thread.handoff) &&
-                readCanMoveThreadWorkspace(threadRef.environmentId),
-              canContinueElsewhere:
-                threadCanStartHandoff(thread.handoff) &&
-                readCanMoveThreads(threadRef.environmentId),
-              canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-              canRename: !fromSearch,
-              supports: {
-                settlement: configLoaded,
-                autoSettleOptOut: supportsAutoSettleOptOut,
-                snooze: configLoaded,
-                pinning: configLoaded,
-                titleRegeneration: configLoaded,
-              },
-              snoozePresets,
-            }),
+            [
+              ...buildThreadActionMenuItems({
+                canOperate: readEnvironmentScope(
+                  threadRef.environmentId,
+                  AuthOrchestrationOperateScope,
+                ),
+                canTriage: threadTriagePermitted(threadRef.environmentId),
+                branch: thread.branch ?? null,
+                // An archived project is not a filter choice.
+                projectFilter:
+                  threadProjectGroup && !threadProjectGroup.archived
+                    ? {
+                        label: threadProjectGroup.displayName,
+                        isActive: projectScopeKeys.includes(threadProjectGroup.projectKey),
+                      }
+                    : null,
+                isPinned,
+                isSettled,
+                autoSettleEnabled: thread.autoSettleDisabledAt == null,
+                isSnoozed,
+                canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
+                isRegeneratingTitle,
+                isRunning: !threadRuntimeCanArchive(thread.runtime),
+                hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
+                canShareWithGuest: appAtomRegistry.get(
+                  canShareWithGuestAtom(threadRef.environmentId),
+                ),
+                canMoveWorkspace:
+                  thread.lineage.relationshipToParent !== "subagent" &&
+                  threadCanStartHandoff(thread.handoff) &&
+                  readCanMoveThreadWorkspace(threadRef.environmentId),
+                canContinueElsewhere:
+                  threadCanStartHandoff(thread.handoff) &&
+                  readCanMoveThreads(threadRef.environmentId),
+                canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                canRename: !fromSearch,
+                supports: {
+                  settlement: configLoaded,
+                  autoSettleOptOut: supportsAutoSettleOptOut,
+                  snooze: configLoaded,
+                  pinning: configLoaded,
+                  titleRegeneration: configLoaded,
+                },
+                snoozePresets,
+              }),
+              ...moveToFolderMenuItems([thread.id]),
+            ],
             position,
             source,
           ),
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (isMoveToFolderChoice(clicked.value)) {
+          const createdFolderId = applyMoveToFolderChoice(clicked.value, [thread.id]);
+          if (createdFolderId !== null) setRenamingFolderId(createdFolderId);
+          return;
+        }
         if (
           threadActionRequiresOperate(clicked.value) &&
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value))
@@ -3709,6 +3953,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     dragState !== null &&
                       "after:pointer-events-none after:absolute after:inset-x-0 after:-bottom-30 after:h-px after:content-['']",
                   )}
+                  onDragOver={handleFolderListDragOver}
+                  onDragLeave={handleFolderListDragLeave}
+                  onDrop={handleFolderListDrop}
+                  onDragEnd={clearFolderThreadDrop}
                 >
                   {(() => {
                     const renderThreadRow = (
@@ -3723,9 +3971,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
                       const rowVariant = folderRow
-                        ? folderRowsMultiline
-                          ? "folder-multiline"
-                          : "folder"
+                        ? customFolderGroups !== null
+                          ? "custom-folder"
+                          : folderRowsMultiline
+                            ? "folder-multiline"
+                            : "folder"
                         : isCard
                           ? "card"
                           : "slim";
@@ -3735,6 +3985,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           sortableId={threadKey}
                           contextDrag={isContextDrag}
                           sortableDisabled={
+                            // T3 Code Custom: folder sidebar rows drag with their own drop logic.
+                            customFolderGroups !== null ||
                             renamingThreadKey === threadKey ||
                             !draggableThreadKeys.has(threadKey) ||
                             optimisticDrop !== null
@@ -3760,6 +4012,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           pinningSupported={serverConfigs.has(thread.environmentId)}
                           multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
                           isPinned={thread.pinnedAt != null}
+                          inSplitPane={splitPaneThreadKeys.has(threadKey)}
                           dropVerb={
                             dragState?.activeKey === threadKey
                               ? resolveSidebarDropVerb(dragState.activeSection, dragTargetSection)
@@ -3845,7 +4098,41 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       if (item.kind === "thread") {
                         // Folders draw active rows in their own place below.
                         if (projectFolders !== null && item.section === "active") continue;
+                        if (
+                          customFolderGroups !== null &&
+                          (item.section === "active" || item.section === "pinned")
+                        ) {
+                          continue;
+                        }
                         items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                        continue;
+                      }
+                      if (customFolderGroups !== null && item.marker === "active-placeholder") {
+                        for (const { folder, visibleThreads } of customFolderGroups) {
+                          items.push(
+                            <SidebarCustomFolderHeader
+                              key={`custom-folder:${folder.id}`}
+                              folder={folder}
+                              isRenaming={renamingFolderId === folder.id}
+                              onToggle={toggleCustomFolder}
+                              onNewThread={startThreadInCustomFolder}
+                              onContextMenu={handleCustomFolderContextMenu}
+                              onCommitRename={commitCustomFolderRename}
+                              onCancelRename={cancelCustomFolderRename}
+                              onDropThread={dropThreadOnCustomFolder}
+                              onDropFolder={dropCustomFolder}
+                            />,
+                          );
+                          for (const thread of visibleThreads) {
+                            items.push(
+                              renderThreadRow(
+                                thread,
+                                thread.pinnedAt != null ? "pinned" : "active",
+                                sidebarCustomFolderRowId(folder.id),
+                              ),
+                            );
+                          }
+                        }
                         continue;
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
@@ -4048,6 +4335,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               )}`}
                       </button>
                     </li>
+                  ) : null}
+                  {folderThreadDrop !== null ? (
+                    <li
+                      aria-hidden
+                      className="pointer-events-none absolute inset-x-2 z-30 h-0.5 -translate-y-1/2 list-none rounded-full bg-primary"
+                      style={{ top: folderThreadDrop.top }}
+                    />
                   ) : null}
                 </ul>
               </SortableContext>

@@ -348,6 +348,9 @@ function shouldBroadcastDownloadProgress(
   return nextStep !== previousStep || nextPercent === 100;
 }
 
+// T3 Code Custom: never update, or it would replace itself with the official build.
+const CUSTOM_BUILD_UPDATES_OFF: boolean = true;
+
 function getAutoUpdateDisabledReason(args: {
   policy: DesktopUpdatePolicy.UpdatePolicy;
   isDevelopment: boolean;
@@ -358,6 +361,9 @@ function getAutoUpdateDisabledReason(args: {
   disabledByEnv: boolean;
   hasUpdateFeedConfig: boolean;
 }): string | null {
+  if (CUSTOM_BUILD_UPDATES_OFF) {
+    return "Automatic updates are off in T3 Code Custom. Rebuild it from a new T3 tag instead.";
+  }
   if (args.policy.mode === "off") {
     return args.policy.message ?? "Updates are turned off on this machine.";
   }

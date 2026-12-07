@@ -13,6 +13,7 @@ import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundT
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
+import { cn } from "../lib/utils";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
@@ -78,10 +79,20 @@ export function useThreadLoadFailure(
 export function ThreadRouteView({
   target,
   background = false,
+  secondary = false,
+  onMissing,
+  fillParent = false,
 }: {
   target: ThreadRouteTarget;
   background?: boolean;
+  // T3 Code Custom: the split pane the URL does not show. Interactive, but it never
+  // navigates and its global shortcuts stand down.
+  secondary?: boolean;
+  onMissing?: () => void;
+  // Sized by a split pane instead of the viewport.
+  fillParent?: boolean;
 }) {
+  const passive = background || secondary;
   const navigate = useNavigate();
   // Matches still name the thread being left while a navigation away from it loads.
   const navigating = useRouterState({ select: (state) => state.isLoading });
@@ -178,12 +189,13 @@ export function ThreadRouteView({
     if (renderState === "missing") {
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
+      onMissing?.();
       // A navigation under way, such as archive opening the project's draft, is not replaced.
-      if (!background && !navigating) {
+      if (!passive && !navigating) {
         void navigate({ to: "/", replace: true });
       }
     }
-  }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
+  }, [passive, bootstrapComplete, navigate, navigating, onMissing, renderState, target]);
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
@@ -261,13 +273,18 @@ export function ThreadRouteView({
 
   return (
     <SidebarInset
-      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+      className={cn(
+        "min-h-0 overflow-hidden overscroll-y-none",
+        fillParent ? "h-full" : "h-svh md:h-dvh",
+      )}
       inert={background}
     >
-      <BackgroundThreadContext value={background}>
+      {/* T3 Code Custom: a secondary split pane is passive (no shortcuts, no redirect) but
+          stays visible, so only `background` hides it. */}
+      <BackgroundThreadContext value={passive}>
         <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
       </BackgroundThreadContext>
-      {background ? null : redirect}
+      {passive ? null : redirect}
     </SidebarInset>
   );
 }

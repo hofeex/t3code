@@ -104,6 +104,35 @@ export const SidebarProjectGroupingMode = Schema.Literals([
 ]);
 export type SidebarProjectGroupingMode = typeof SidebarProjectGroupingMode.Type;
 const DEFAULT_SIDEBAR_PROJECT_GROUPING_MODE: SidebarProjectGroupingMode = "repository";
+
+// T3 Code Custom: the user's own sidebar folders, independent of projects.
+export const SidebarCustomFolder = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  collapsed: Schema.Boolean,
+  // A color id from the web client's folder palette; unknown ids show the default.
+  color: Schema.optionalKey(Schema.String),
+});
+export type SidebarCustomFolder = typeof SidebarCustomFolder.Type;
+export const SidebarCustomFolders = Schema.Struct({
+  folders: Schema.Array(SidebarCustomFolder),
+  // Thread id to folder id. Threads without an entry sit in the general folder.
+  threadFolder: Schema.Record(Schema.String, Schema.String),
+  generalName: Schema.String,
+  generalCollapsed: Schema.Boolean,
+  generalColor: Schema.optionalKey(Schema.String),
+  // Where the general folder sits among `folders`; absent means last.
+  generalIndex: Schema.optionalKey(Schema.Number),
+  // Folder id to its threads in the user's order. Threads not listed lead the folder.
+  threadOrder: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+});
+export type SidebarCustomFolders = typeof SidebarCustomFolders.Type;
+const DEFAULT_SIDEBAR_CUSTOM_FOLDERS: SidebarCustomFolders = {
+  folders: [],
+  threadFolder: {},
+  generalName: "Allgemein",
+  generalCollapsed: false,
+};
 export const MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS = 1;
 export const MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS = 90;
 export const SidebarAutoSettleAfterDays = Schema.Number.check(
@@ -574,6 +603,10 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("status" as const)),
   ),
   screenReaderWindowTitle: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  folderSidebarEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  sidebarCustomFolders: SidebarCustomFolders.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_CUSTOM_FOLDERS)),
+  ),
   // Retired Labs toggle. Still read as the default for the Usage item in threadDetailsItems.
   threadDetailsUsageEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // Sparse show/hide overrides for thread details card items. Missing ids use the client's
@@ -2493,6 +2526,8 @@ export const ClientSettingsPatch = Schema.Struct({
   toolCallVisibility: Schema.optionalKey(ToolCallVisibility),
   screenReaderAnnouncements: Schema.optionalKey(ScreenReaderAnnouncements),
   screenReaderWindowTitle: Schema.optionalKey(Schema.Boolean),
+  folderSidebarEnabled: Schema.optionalKey(Schema.Boolean),
+  sidebarCustomFolders: Schema.optionalKey(SidebarCustomFolders),
   threadDetailsUsageEnabled: Schema.optionalKey(Schema.Boolean),
   threadDetailsItems: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   threadDetailsOrder: Schema.optionalKey(Schema.Array(Schema.String)),

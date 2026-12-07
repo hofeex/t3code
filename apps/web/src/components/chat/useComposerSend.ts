@@ -1666,7 +1666,9 @@ export function useComposerSend(input: ComposerSendInput) {
           titleSeed: title,
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
-          dispatchMode: turnDispatchMode,
+          // T3 Code Custom: the server rejects a steer sent before the agent's turn starts or
+          // as it ends. "auto" steers a running turn and queues in those gaps instead.
+          dispatchMode: turnDispatchMode === "steer" ? "auto" : turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,

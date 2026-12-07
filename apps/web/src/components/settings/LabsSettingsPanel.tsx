@@ -38,6 +38,7 @@ export function LabsSettingsPanel() {
   return (
     <SettingsPageContainer>
       <SettingsSection id="beta" title={gt`Beta`}>
+        <FolderSidebarRow />
         <BoringSidebarRow />
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
@@ -51,6 +52,27 @@ export function LabsSettingsPanel() {
         <AgentFeedbackRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+// T3 Code Custom: own folders in the sidebar (design A).
+function FolderSidebarRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...searchableSetting("folder-sidebar")}
+      devicePreference
+      description="Sort threads into your own folders, one line per thread. Right-click a thread or drag it onto a folder to move it. Overrides the boring sidebar."
+      control={
+        <Switch
+          checked={settings.folderSidebarEnabled}
+          onCheckedChange={(checked) => updateSettings({ folderSidebarEnabled: Boolean(checked) })}
+          aria-label="Folder sidebar"
+        />
+      }
+    />
   );
 }
 

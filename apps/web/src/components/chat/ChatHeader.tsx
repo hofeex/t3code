@@ -16,9 +16,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, FolderIcon, XIcon } from "lucide-react";
 import {
   memo,
+  use,
   useEffect,
   useRef,
   useState,
@@ -51,6 +52,9 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { SplitPaneContext } from "../../splitViewStore";
+import { sidebarFolderColorClass } from "../../customSidebarFolders";
+import { Button } from "../ui/button";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -273,7 +277,7 @@ export const ChatHeader = memo(function ChatHeader({
     <div
       ref={breadcrumbContainerRef}
       className={cn(
-        "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
+        "@container/chat-header flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
         rightPanelOpen ? "pr-10" : "pr-24",
       )}
       onContextMenu={handleHeaderContextMenu}
@@ -428,6 +432,41 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      <SplitPaneHeaderControls />
     </div>
   );
 });
+
+/** T3 Code Custom: in a split pane, the thread's folder and a button to close the pane. */
+function SplitPaneHeaderControls() {
+  const splitPane = use(SplitPaneContext);
+  if (splitPane === null) return null;
+  return (
+    <span className="flex shrink-0 items-center gap-1.5">
+      {splitPane.folder ? (
+        <span className="hidden max-w-32 items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground @sm/chat-header:inline-flex">
+          <FolderIcon
+            aria-hidden
+            className={cn("size-3 shrink-0", sidebarFolderColorClass(splitPane.folder.color))}
+          />
+          <span className="truncate">{splitPane.folder.name}</span>
+        </span>
+      ) : null}
+      <SharedTooltipTrigger
+        render={
+          <Button
+            data-split-pane-close
+            size="icon-xs"
+            variant="ghost-muted"
+            aria-label="Close split pane"
+            onClick={splitPane.onClose}
+          />
+        }
+        label="Close this side"
+        side="bottom"
+      >
+        <XIcon aria-hidden />
+      </SharedTooltipTrigger>
+    </span>
+  );
+}
